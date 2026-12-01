@@ -2047,6 +2047,7 @@ function dataText(){const c=Object.assign({},state);delete c.ui;c.app=APP;c.save
 async function fsFlush(){
   if(fsState!=='ok')return;
   try{const txt=dataText();await fsWrite(dir,DATA_FILE,txt);await fsWrite(await fsSub('backups'),'hocketoan-'+todayStr()+'.json',txt);
+    if(sState==='ok'){try{await fsWrite(sdir,DATA_FILE,txt)}catch(e){sState='perm'}}
     lastWrite=Date.now();const n=new Date();lastSavedAt=pad(n.getHours())+':'+pad(n.getMinutes())}catch(e){fsState='err'}
   setDbUi();
 }
@@ -2163,13 +2164,25 @@ async function syncPush(){
   download(f.name,JSON.stringify(c),'application/json');syncSet('push',nowStr());render();toast('Đã tải file về. Hãy chuyển file vào thư mục database trong iCloud Drive.',6000);
 }
 function syncPull(){const i=$('#jsonFile');if(!FS_OK)i.removeAttribute('accept');i.click()}
-let pcPulling=false;
+let pcPulling=false,sdir=null,sState='none';
+async function syncPick(){let d;try{d=await window.showDirectoryPicker({id:'hocketoan-sync',mode:'readwrite'})}catch(e){return}
+  sdir=d;sState='ok';await kvPut('syncdir',d);await fsFlush();render();
+  toast('Đã chọn thư mục đồng bộ '+d.name+'. Chỉ file nhỏ hocketoan-data.json được lưu vào đây.',5000);pcPullIphone(false)}
+async function syncResume(){if(!FS_OK)return;try{sdir=await kvGet('syncdir')}catch(e){sdir=null}
+  if(!sdir){sState='none';return}
+  try{sState=(await sdir.queryPermission({mode:'readwrite'}))==='granted'?'ok':'perm'}catch(e){sState='perm'}
+  if(sState==='ok'&&fsState==='ok'){fsFlush();pcPullIphone(false)}
+  if(UI.tab==='data')renderMain()}
+async function syncReopen(){if(!sdir)return syncPick();
+  try{if(await sdir.requestPermission({mode:'readwrite'})==='granted'){sState='ok';await fsFlush();render();toast('Đã mở lại thư mục đồng bộ '+sdir.name);pcPullIphone(false);return}}catch(e){}
+  syncPick()}
 async function pcPullIphone(manual){
   if(fsState!=='ok'){if(manual)toast('Hãy chọn thư mục database trước');return}
+  const sd=sState==='ok'?sdir:dir;if(sState==='perm'&&manual){await syncReopen();return}
   if(pcPulling)return;pcPulling=true;
   try{
     const info=syncInfo(),seen=info.seen||{};let got=0,found=0,added=0,files=0;
-    for await(const [name,h] of dir.entries()){
+    for await(const [name,h] of sd.entries()){
       if(h.kind!=='file'||!SYNC_RE.test(name))continue;found++;
       let f;try{f=await h.getFile()}catch(e){continue}
       if(!manual&&seen[name]===f.lastModified)continue;
@@ -2183,7 +2196,7 @@ async function pcPullIphone(manual){
     if(got){syncSet('pcPull',nowStr());save();fsCopyIdbToDisk();
       if(!modalKind&&!/INPUT|TEXTAREA/.test(document.activeElement?.tagName||''))render();
       toast('Đã gộp dữ liệu từ iPhone'+(added?': thêm '+added+' mục':'')+(files?', '+files+' ảnh':'')+'. Không có gì bị xoá.',5000)}
-    else if(manual)toast(found?'iPhone chưa có gì mới.':'Chưa thấy file hocketoan-iphone.json trong thư mục '+dir.name+'.',5000);
+    else if(manual)toast(found?'iPhone chưa có gì mới.':'Chưa thấy file hocketoan-iphone.json trong thư mục '+sd.name+'.',5000);
   }catch(e){if(manual)toast('Không đọc được thư mục: '+e.message,5000)}
   pcPulling=false;
 }
@@ -2191,21 +2204,26 @@ function syncCard(){
   const si=syncInfo();
   if(!FS_OK)return `<div class="card sync"><h3>⇅ Đồng bộ với máy tính</h3>
     <p class="muted" style="margin:0">Dữ liệu trên điện thoại nằm riêng trong app này. Để học tiếp trên máy tính và ngược lại:</p>
-    <ol><li><b>Học xong trên điện thoại</b>: bấm <b>Lưu lên</b>, chọn <b>Lưu vào Tệp</b> → iCloud Drive → thư mục database của app (ví dụ <b>HocKeToan</b>), nếu hỏi thì chọn <b>Thay thế</b>.</li>
+    <ol><li><b>Học xong trên điện thoại</b>: bấm <b>Lưu lên</b>, chọn <b>Lưu vào Tệp</b> → iCloud Drive → thư mục đồng bộ (chỗ có file hocketoan-data.json), nếu hỏi thì chọn <b>Thay thế</b>.</li>
     <li><b>Trước khi học trên điện thoại</b>: bấm <b>Lấy về</b>, chọn file <b>hocketoan-data.json</b> trong thư mục đó.</li></ol>
     <div class="row2">${pushFile?'<button class="btn primary" data-act="syncShare">📤 Lưu file</button>':'<button class="btn primary" data-act="syncPush">⬆️ Lưu lên</button>'}<button class="btn" data-act="syncPull">⬇️ Lấy về</button></div>
     <div class="when">${si.push?'Lưu lên gần nhất: '+si.push:'Chưa lưu lên lần nào'} · ${si.pull?'Lấy về gần nhất: '+si.pull:'Chưa lấy về lần nào'}</div>
     <p class="muted" style="margin:10px 0 0;font-size:12.5px">Gộp an toàn: chỉ thêm và cập nhật, không xoá gì. File PDF bài học vẫn ở máy tính.</p></div>`;
+  const sn=sdir?esc(sdir.name):'';
+  const sst=sState==='ok'?`Thư mục đồng bộ: <b>${sn}</b>. Ở đây chỉ có file nhỏ <b>hocketoan-data.json</b> (câu hỏi, bài làm, lỗi sai, không có PDF) và file iPhone gửi lên. Database chính vẫn ở thư mục <b>${fsState==='ok'?esc(dir.name):'database'}</b>.`
+    :sState==='perm'?`Thư mục đồng bộ <b>${sn}</b> cần bạn bấm cho phép lại.`
+    :'Chưa chọn thư mục đồng bộ. Hãy chọn một thư mục trong <b>iCloud Drive</b>. Database chính (PDF, tài liệu) vẫn để nguyên trên ổ máy.';
   return `<div class="card sync"><h3>⇅ Đồng bộ với iPhone</h3>
-    <p class="muted" style="margin:0">Để thư mục database nằm trong <b>iCloud Drive</b> (hoặc OneDrive) là máy tính và iPhone dùng chung. Máy tính tự lưu file <b>hocketoan-data.json</b> cho iPhone lấy về, và tự gộp file <b>hocketoan-iphone.json</b> iPhone gửi lên (kiểm tra mỗi 15 giây, không xoá gì).</p>
-    <div class="row2"><button class="btn" data-act="syncPcPull">⬇️ Lấy về từ iPhone ngay</button>${fsState==='ok'?'<button class="btn" data-act="dbSave">⬆️ Lưu lên ngay</button>':''}</div>
+    <p class="muted" style="margin:0">${sst}</p>
+    <p class="muted" style="margin:8px 0 0;font-size:12.5px">Máy tính tự lưu file cho iPhone lấy về, và tự gộp file <b>hocketoan-iphone.json</b> iPhone gửi lên (kiểm tra mỗi 15 giây, không xoá gì).</p>
+    <div class="row2">${sState==='perm'?'<button class="btn primary" data-act="syncReopen">🔓 Cho phép lại</button>':'<button class="btn'+(sState==='none'?' primary':'')+'" data-act="syncPick">📂 '+(sState==='ok'?'Đổi thư mục đồng bộ':'Chọn thư mục đồng bộ (iCloud Drive)')+'</button>'}<button class="btn" data-act="syncPcPull">⬇️ Lấy về từ iPhone ngay</button>${fsState==='ok'?'<button class="btn" data-act="dbSave">⬆️ Lưu lên ngay</button>':''}</div>
     <div class="when">${si.pcPull?'Lần gộp từ iPhone gần nhất: '+si.pcPull:'Chưa gộp từ iPhone lần nào'}</div></div>`;
 }
-Object.assign(ACT,{syncPush:()=>syncPush(),syncShare:()=>sharePush(),syncPull:()=>syncPull(),syncPcPull:()=>pcPullIphone(true)});
+Object.assign(ACT,{syncPick:()=>syncPick(),syncReopen:()=>syncReopen(),syncPush:()=>syncPush(),syncShare:()=>sharePush(),syncPull:()=>syncPull(),syncPcPull:()=>pcPullIphone(true)});
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 window.__hkt={state,render};
-setDbUi();render();checkBackup();fsResume();
+setDbUi();render();checkBackup();fsResume().then(syncResume);
 })();
 </script>
 </body>
